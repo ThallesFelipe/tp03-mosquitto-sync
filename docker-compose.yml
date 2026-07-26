@@ -9,10 +9,21 @@ x-sync-common: &sync-common
     MQTT_HOST: mosquitto
     MQTT_PORT: "1883"
     RESOURCE_FILE: /shared/resource.log
+    STORE_EVENT_LOG: /shared/store-events-sync.jsonl
+    STORE_REQUEST_TIMEOUT_SECONDS: "${STORE_REQUEST_TIMEOUT_SECONDS:-5}"
+    STORE_MAX_RETRIES: "${STORE_MAX_RETRIES:-0}"
+    STORE_TARGET: "${STORE_TARGET:-round-robin}"
+    STORE_READ_AFTER_WRITE: "${STORE_READ_AFTER_WRITE:-true}"
   volumes:
     - ./shared:/shared
   depends_on:
     mosquitto:
+      condition: service_healthy
+    store-1:
+      condition: service_healthy
+    store-2:
+      condition: service_healthy
+    store-3:
       condition: service_healthy
   healthcheck:
     test:
@@ -24,6 +35,40 @@ x-sync-common: &sync-common
     timeout: 3s
     retries: 10
     start_period: 10s
+  networks:
+    - syncnet
+
+x-store-common: &store-common
+  build: ./store
+  init: true
+  restart: "no"
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp
+  environment: &store-environment
+    MQTT_HOST: mosquitto
+    MQTT_PORT: "1883"
+    STATE_FILE: /data/state.json
+    EVENT_LOG_FILE: /data/events.jsonl
+    AGGREGATE_LOG_FILE: /shared/store-events-store.jsonl
+    READY_FILE: /tmp/store-ready
+    REPLICATION_TIMEOUT_SECONDS: "${REPLICATION_TIMEOUT_SECONDS:-2}"
+    MQTT_OPERATION_TIMEOUT: "${MQTT_OPERATION_TIMEOUT:-5}"
+  depends_on:
+    mosquitto:
+      condition: service_healthy
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - from pathlib import Path; raise SystemExit(0 if Path('/tmp/store-ready').is_file() else 1)
+    interval: 2s
+    timeout: 2s
+    retries: 15
+    start_period: 5s
   networks:
     - syncnet
 
@@ -53,7 +98,6 @@ x-client-common: &client-common
 services:
   mosquitto:
     image: eclipse-mosquitto:2
-    container_name: mosquitto-broker
     restart: unless-stopped
     read_only: true
     security_opt:
@@ -83,54 +127,101 @@ services:
     networks:
       - syncnet
 
+  store-1:
+    <<: *store-common
+    environment:
+      <<: *store-environment
+      NODE_ID: store-1
+      ROLE: PRIMARY
+      AGGREGATE_LOG_FILE: /shared/store-events-store-1.jsonl
+      FAIL_MODE: "${STORE1_FAIL_MODE:-none}"
+      FAIL_STAGE: "${STORE1_FAIL_STAGE:-idle}"
+      FAIL_AFTER_COUNT: "${STORE1_FAIL_AFTER_COUNT:-0}"
+      FAIL_REQUEST_ID: "${STORE1_FAIL_REQUEST_ID:-}"
+      FAIL_ONCE: "${STORE1_FAIL_ONCE:-true}"
+    volumes:
+      - store-1-data:/data
+      - ./shared:/shared
+
+  store-2:
+    <<: *store-common
+    environment:
+      <<: *store-environment
+      NODE_ID: store-2
+      ROLE: BACKUP
+      AGGREGATE_LOG_FILE: /shared/store-events-store-2.jsonl
+      FAIL_MODE: "${STORE2_FAIL_MODE:-none}"
+      FAIL_STAGE: "${STORE2_FAIL_STAGE:-idle}"
+      FAIL_AFTER_COUNT: "${STORE2_FAIL_AFTER_COUNT:-0}"
+      FAIL_REQUEST_ID: "${STORE2_FAIL_REQUEST_ID:-}"
+      FAIL_ONCE: "${STORE2_FAIL_ONCE:-true}"
+    volumes:
+      - store-2-data:/data
+      - ./shared:/shared
+
+  store-3:
+    <<: *store-common
+    environment:
+      <<: *store-environment
+      NODE_ID: store-3
+      ROLE: BACKUP
+      AGGREGATE_LOG_FILE: /shared/store-events-store-3.jsonl
+      FAIL_MODE: "${STORE3_FAIL_MODE:-none}"
+      FAIL_STAGE: "${STORE3_FAIL_STAGE:-idle}"
+      FAIL_AFTER_COUNT: "${STORE3_FAIL_AFTER_COUNT:-0}"
+      FAIL_REQUEST_ID: "${STORE3_FAIL_REQUEST_ID:-}"
+      FAIL_ONCE: "${STORE3_FAIL_ONCE:-true}"
+    volumes:
+      - store-3-data:/data
+      - ./shared:/shared
+
   sync1:
     <<: *sync-common
-    container_name: sync1
     environment:
       <<: *sync-environment
       SYNC_ID: sync1
+      STORE_EVENT_LOG: /shared/store-events-sync1.jsonl
     ports:
       - "127.0.0.1:8001:8000"
 
   sync2:
     <<: *sync-common
-    container_name: sync2
     environment:
       <<: *sync-environment
       SYNC_ID: sync2
+      STORE_EVENT_LOG: /shared/store-events-sync2.jsonl
     ports:
       - "127.0.0.1:8002:8000"
 
   sync3:
     <<: *sync-common
-    container_name: sync3
     environment:
       <<: *sync-environment
       SYNC_ID: sync3
+      STORE_EVENT_LOG: /shared/store-events-sync3.jsonl
     ports:
       - "127.0.0.1:8003:8000"
 
   sync4:
     <<: *sync-common
-    container_name: sync4
     environment:
       <<: *sync-environment
       SYNC_ID: sync4
+      STORE_EVENT_LOG: /shared/store-events-sync4.jsonl
     ports:
       - "127.0.0.1:8004:8000"
 
   sync5:
     <<: *sync-common
-    container_name: sync5
     environment:
       <<: *sync-environment
       SYNC_ID: sync5
+      STORE_EVENT_LOG: /shared/store-events-sync5.jsonl
     ports:
       - "127.0.0.1:8005:8000"
 
   client1:
     <<: *client-common
-    container_name: client1
     environment:
       <<: *client-environment
       CLIENT_ID: client1
@@ -138,7 +229,6 @@ services:
 
   client2:
     <<: *client-common
-    container_name: client2
     environment:
       <<: *client-environment
       CLIENT_ID: client2
@@ -146,7 +236,6 @@ services:
 
   client3:
     <<: *client-common
-    container_name: client3
     environment:
       <<: *client-environment
       CLIENT_ID: client3
@@ -154,7 +243,6 @@ services:
 
   client4:
     <<: *client-common
-    container_name: client4
     environment:
       <<: *client-environment
       CLIENT_ID: client4
@@ -162,7 +250,6 @@ services:
 
   client5:
     <<: *client-common
-    container_name: client5
     environment:
       <<: *client-environment
       CLIENT_ID: client5
@@ -171,3 +258,8 @@ services:
 networks:
   syncnet:
     driver: bridge
+
+volumes:
+  store-1-data:
+  store-2-data:
+  store-3-data:

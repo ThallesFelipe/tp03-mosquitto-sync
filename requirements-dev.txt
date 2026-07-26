@@ -1,5 +1,6 @@
 -r sync/requirements.txt
 -r client/requirements.txt
+-r store/requirements.txt
 pyright>= 1.1.411,<2
 ruff>=0.15.20,<1
 types-requests>= 2.33.0.20260518,<3

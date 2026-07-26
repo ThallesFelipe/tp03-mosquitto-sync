@@ -5,3 +5,4 @@ __pycache__/
 .pyright/
 .venv/
 shared/resource.log
+shared/store-events*.jsonl

@@ -1,7 +1,11 @@
-echo "# tp03-mosquitto-sync" >> README.md
-git init
-git add README.md
-git commit -m "first commit"
-git branch -M main
-git remote add origin https://github.com/ThallesFelipe/tp03-mosquitto-sync.git
-git push -u origin main
+# Verificação rápida antes da entrega. Execute no PowerShell a partir da raiz.
+
+python -m pip install -r requirements-dev.txt
+python -m unittest discover -s tests -v
+python -m ruff check .
+python -m pyright
+docker compose config --quiet
+
+# Consulte o README.md para execução normal e cenários de falha.
+git status --short
+git diff --check
