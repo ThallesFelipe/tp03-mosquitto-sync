@@ -1,0 +1,173 @@
+x-sync-common: &sync-common
+  build: ./sync
+  init: true
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  environment: &sync-environment
+    MQTT_HOST: mosquitto
+    MQTT_PORT: "1883"
+    RESOURCE_FILE: /shared/resource.log
+  volumes:
+    - ./shared:/shared
+  depends_on:
+    mosquitto:
+      condition: service_healthy
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2).read()
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 10s
+  networks:
+    - syncnet
+
+x-client-common: &client-common
+  build: ./client
+  init: true
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  environment: &client-environment
+    MIN_REQUESTS: "${MIN_REQUESTS:-10}"
+    MAX_REQUESTS: "${MAX_REQUESTS:-50}"
+  depends_on:
+    sync1:
+      condition: service_healthy
+    sync2:
+      condition: service_healthy
+    sync3:
+      condition: service_healthy
+    sync4:
+      condition: service_healthy
+    sync5:
+      condition: service_healthy
+  networks:
+    - syncnet
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto-broker
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mosquitto_pub",
+          "-h",
+          "localhost",
+          "-p",
+          "1883",
+          "-t",
+          "healthcheck",
+          "-m",
+          "ok",
+        ]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+      start_period: 5s
+    networks:
+      - syncnet
+
+  sync1:
+    <<: *sync-common
+    container_name: sync1
+    environment:
+      <<: *sync-environment
+      SYNC_ID: sync1
+    ports:
+      - "127.0.0.1:8001:8000"
+
+  sync2:
+    <<: *sync-common
+    container_name: sync2
+    environment:
+      <<: *sync-environment
+      SYNC_ID: sync2
+    ports:
+      - "127.0.0.1:8002:8000"
+
+  sync3:
+    <<: *sync-common
+    container_name: sync3
+    environment:
+      <<: *sync-environment
+      SYNC_ID: sync3
+    ports:
+      - "127.0.0.1:8003:8000"
+
+  sync4:
+    <<: *sync-common
+    container_name: sync4
+    environment:
+      <<: *sync-environment
+      SYNC_ID: sync4
+    ports:
+      - "127.0.0.1:8004:8000"
+
+  sync5:
+    <<: *sync-common
+    container_name: sync5
+    environment:
+      <<: *sync-environment
+      SYNC_ID: sync5
+    ports:
+      - "127.0.0.1:8005:8000"
+
+  client1:
+    <<: *client-common
+    container_name: client1
+    environment:
+      <<: *client-environment
+      CLIENT_ID: client1
+      SYNC_URL: http://sync1:8000/request
+
+  client2:
+    <<: *client-common
+    container_name: client2
+    environment:
+      <<: *client-environment
+      CLIENT_ID: client2
+      SYNC_URL: http://sync2:8000/request
+
+  client3:
+    <<: *client-common
+    container_name: client3
+    environment:
+      <<: *client-environment
+      CLIENT_ID: client3
+      SYNC_URL: http://sync3:8000/request
+
+  client4:
+    <<: *client-common
+    container_name: client4
+    environment:
+      <<: *client-environment
+      CLIENT_ID: client4
+      SYNC_URL: http://sync4:8000/request
+
+  client5:
+    <<: *client-common
+    container_name: client5
+    environment:
+      <<: *client-environment
+      CLIENT_ID: client5
+      SYNC_URL: http://sync5:8000/request
+
+networks:
+  syncnet:
+    driver: bridge
