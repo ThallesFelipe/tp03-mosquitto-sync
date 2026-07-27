@@ -12,7 +12,7 @@ x-sync-common: &sync-common
     STORE_EVENT_LOG: /shared/store-events-sync.jsonl
     STORE_REQUEST_TIMEOUT_SECONDS: "${STORE_REQUEST_TIMEOUT_SECONDS:-5}"
     STORE_MAX_RETRIES: "${STORE_MAX_RETRIES:-0}"
-    STORE_TARGET: "${STORE_TARGET:-round-robin}"
+    STORE_TARGET: "${STORE_TARGET:-random}"
     STORE_READ_AFTER_WRITE: "${STORE_READ_AFTER_WRITE:-true}"
   volumes:
     - ./shared:/shared

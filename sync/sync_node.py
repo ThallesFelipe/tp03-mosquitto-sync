@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -78,10 +79,12 @@ STORE_REQUEST_TIMEOUT = positive_float_from_env(
 )
 STORE_MAX_RETRIES = non_negative_int_from_env("STORE_MAX_RETRIES", 0)
 STORE_READ_AFTER_WRITE = bool_from_env("STORE_READ_AFTER_WRITE", True)
-STORE_TARGET = os.getenv("STORE_TARGET", "round-robin")
+STORE_TARGET = os.getenv("STORE_TARGET", "random")
 STORE_IDS = ("store-1", "store-2", "store-3")
-if STORE_TARGET != "round-robin" and STORE_TARGET not in STORE_IDS:
-    raise ValueError("STORE_TARGET deve ser round-robin, store-1, store-2 ou store-3")
+if STORE_TARGET not in {"random", "round-robin", *STORE_IDS}:
+    raise ValueError(
+        "STORE_TARGET deve ser random, round-robin, store-1, store-2 ou store-3"
+    )
 TOPIC = os.getenv("MQTT_TOPIC", "R/topic")
 STORE_RESPONSE_TOPIC = f"store/response/{SYNC_ID}"
 SEEN_MESSAGES_LIMIT = 10_000
@@ -507,6 +510,8 @@ def next_store_target() -> str:
     global store_target_counter
     if STORE_TARGET in STORE_IDS:
         return STORE_TARGET
+    if STORE_TARGET == "random":
+        return random.choice(STORE_IDS)
     match = re.search(r"(\d+)$", SYNC_ID)
     offset = (int(match.group(1)) - 1) if match else 0
     with store_target_lock:

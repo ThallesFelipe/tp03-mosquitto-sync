@@ -24,9 +24,10 @@ sucesso. Mosquitto continua sendo o único mecanismo de comunicação.
                                          (BACKUP)       (BACKUP)
 ```
 
-Cada Sync só acessa o Store quando está no início da fila do TP02. O destino da
-primeira requisição alterna de forma determinística entre os três Stores. É
-possível fixá-lo com `STORE_TARGET`.
+Cada cliente envia seus pedidos ao próprio Sync. Quando chega ao início da fila
+do TP02, esse Sync escolhe aleatoriamente um dos três Stores para consumir `R`;
+um novo sorteio ocorre a cada entrada na seção crítica. É possível fixar o
+destino com `STORE_TARGET` para reproduzir cenários de teste.
 
 Cada Store persiste sua cópia em `/data/state.json`, dentro de um volume Docker
 individual. Os eventos JSONL ficam no mesmo volume e também são exportados, um
@@ -66,6 +67,10 @@ Invoke-RestMethod http://127.0.0.1:8001/store/read/store-3
 ## Execução normal
 
 Requer Docker com Compose e Python 3.11 ou superior para as ferramentas locais.
+
+Para uma apresentação passo a passo, incluindo as evidências do protocolo,
+idempotência e os três cenários da Opção 2 de falhas, consulte
+[`ROTEIRO_DEMONSTRACAO.md`](ROTEIRO_DEMONSTRACAO.md).
 
 ```powershell
 docker compose down -v --remove-orphans
@@ -240,7 +245,7 @@ crítica, crash/omissão de primário e backup e regras do validador.
 
 | Variável | Padrão | Uso |
 | --- | --- | --- |
-| `STORE_TARGET` | `round-robin` | `round-robin` ou Store fixo |
+| `STORE_TARGET` | `random` | `random`, `round-robin` ou Store fixo |
 | `STORE_REQUEST_TIMEOUT_SECONDS` | `5` | espera do Sync por R2/W5 |
 | `STORE_MAX_RETRIES` | `0` | retries com o mesmo `request_id` |
 | `STORE_READ_AFTER_WRITE` | `true` | leitura R1/R2 após W5 normal |

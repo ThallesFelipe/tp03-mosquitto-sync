@@ -111,6 +111,30 @@ class SyncNodeTests(unittest.TestCase):
 
         self.assertEqual(targets, ["store-1", "store-2", "store-3"])
 
+    def test_random_selection_chooses_from_available_stores(self) -> None:
+        with (
+            patch.object(sync_node, "STORE_TARGET", "random"),
+            patch.object(
+                sync_node.random,
+                "choice",
+                return_value="store-2",
+            ) as choice_mock,
+        ):
+            target = sync_node.next_store_target()
+
+        self.assertEqual(target, "store-2")
+        choice_mock.assert_called_once_with(sync_node.STORE_IDS)
+
+    def test_fixed_store_target_bypasses_random_selection(self) -> None:
+        with (
+            patch.object(sync_node, "STORE_TARGET", "store-3"),
+            patch.object(sync_node.random, "choice") as choice_mock,
+        ):
+            target = sync_node.next_store_target()
+
+        self.assertEqual(target, "store-3")
+        choice_mock.assert_not_called()
+
     def test_store_timeout_still_exits_and_releases_critical_section(self) -> None:
         request = ClientRequest(client_id="client1", request_id="req1", timestamp=1)
         published: list[dict[str, object]] = []
