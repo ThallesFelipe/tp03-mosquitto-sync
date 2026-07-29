@@ -1,0 +1,60 @@
+# Override de PRODUÇÃO (VM hospedada).
+# Uso:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+#
+# O que este arquivo faz sobre o compose base:
+#   - Mosquitto passa a exigir autenticação (mosquitto.prod.conf + passwd) e
+#     deixa de publicar a porta 1883 (fica só na rede interna syncnet).
+#   - Adiciona o dashboard ao vivo (somente leitura).
+#   - Adiciona o Caddy como único ponto público (80/443) com HTTPS + Basic Auth.
+
+services:
+  mosquitto:
+    # Remove a exposição pública da 1883 herdada do compose base.
+    ports: !reset []
+    volumes:
+      - ./mosquitto/mosquitto.prod.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/passwd:/mosquitto/config/passwd:ro
+
+  dashboard:
+    build: ./dashboard
+    init: true
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SHARED_DIR: /shared
+      SYNC_URLS: >-
+        http://sync1:8000,http://sync2:8000,http://sync3:8000,http://sync4:8000,http://sync5:8000
+      DASHBOARD_PORT: "8080"
+    volumes:
+      - ./shared:/shared:ro
+    depends_on:
+      sync1:
+        condition: service_healthy
+    networks:
+      - syncnet
+
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    # env_file (não `environment`) para o hash bcrypt do Basic Auth chegar
+    # CRU ao container: assim os '$' do hash não sofrem interpolação do Compose.
+    env_file:
+      - .env
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - dashboard
+    networks:
+      - syncnet
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -6,3 +6,7 @@ __pycache__/
 .venv/
 shared/resource.log
 shared/store-events*.jsonl
+
+# Segredos de produção — NUNCA commitar
+.env
+mosquitto/passwd

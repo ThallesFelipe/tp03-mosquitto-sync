@@ -1,0 +1,29 @@
+# Reverse proxy público da arquitetura hospedada.
+# - Termina HTTPS automaticamente (Let's Encrypt) quando CADDY_SITE_ADDRESS
+#   for um domínio/host válido (ex.: 203.0.113.10.nip.io). Use ":80" para
+#   servir só HTTP quando você tem apenas um IP e não quer certificado.
+# - Protege tudo com Basic Auth.
+# - Expõe apenas o dashboard (somente leitura) e um Sync para disparar pedidos.
+#   O broker MQTT (1883) e as portas internas dos nós NUNCA são publicados.
+
+{$CADDY_SITE_ADDRESS::80} {
+	basic_auth {
+		{$CADDY_BASICAUTH_USER} {$CADDY_BASICAUTH_HASH}
+	}
+
+	# Endpoint para enviar pedidos ao Cluster Sync (ex.: POST /api/request).
+	handle_path /api/* {
+		reverse_proxy sync1:8000
+	}
+
+	# Dashboard ao vivo (SSE) — face pública da arquitetura.
+	handle {
+		reverse_proxy dashboard:8080
+	}
+
+	encode gzip
+	log {
+		output stdout
+		format console
+	}
+}

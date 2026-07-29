@@ -64,6 +64,48 @@ Invoke-RestMethod http://127.0.0.1:8001/store/read/store-2
 Invoke-RestMethod http://127.0.0.1:8001/store/read/store-3
 ```
 
+## Robustez adicional
+
+Além do núcleo do protocolo, a arquitetura conta com três mecanismos de
+tolerância a falhas e observabilidade:
+
+- **Heartbeat/PING.** Cada Store publica periodicamente um sinal de vida em
+  `store/heartbeat` (`HEARTBEAT_INTERVAL_SECONDS`, padrão 2s). Os Syncs mantêm
+  o estado de cada réplica como `UP`, `SUSPECT` ou `DOWN` e deixam de rotear
+  pedidos para um Store `DOWN`. Isso transforma a detecção implícita (timeout do
+  pedido) em detecção de falha explícita. Uma omissão presa a um estágio
+  (ex.: `before_w4`) não derruba o heartbeat — o nó está vivo, apenas aquela
+  mensagem some; já `crash` e `omit_send` ociosos silenciam o PING e o nó é
+  marcado `DOWN`.
+- **Anti-entropia.** O primário reenvia periodicamente o último estado aplicado
+  aos backups (`ANTI_ENTROPY_INTERVAL_SECONDS`, padrão 10s) como reparo
+  idempotente (`repair=true`), sem participar do protocolo W1–W5 (não gera W4/W5).
+  Fecha a janela em que um backup que perdeu um W3 permaneceria defasado até a
+  próxima escrita. O reparo é suspenso enquanto há uma escrita em andamento,
+  para não interferir no W3/W4 real.
+- **Dashboard ao vivo.** O serviço `dashboard` expõe uma página (SSE) com a fila
+  de exclusão mútua de cada Sync, o ocupante da seção crítica, o fluxo W1→W5 da
+  última escrita, versão e liveness das três réplicas e as falhas injetadas
+  recentes. É somente leitura: lê os logs de `shared/` e o `/health` dos Syncs.
+
+## Hospedagem em VM única
+
+A arquitetura inteira sobe numa VM Linux exposta por um único ponto público
+(Caddy) com HTTPS + Basic Auth, atendendo ao pedido de hospedar a arquitetura e
+não apenas demonstrá-la em localhost. O passo a passo completo está em
+[`deploy/DEPLOY.md`](deploy/DEPLOY.md). Resumo:
+
+```bash
+cp .env.example .env   # preencher IP/nip.io, Basic Auth e credenciais MQTT
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+```
+
+O override de produção ([`docker-compose.prod.yml`](docker-compose.prod.yml))
+adiciona Caddy e dashboard e troca o Mosquitto para o modo autenticado
+([`mosquitto/mosquitto.prod.conf`](mosquitto/mosquitto.prod.conf),
+`allow_anonymous false` + `password_file`), sem publicar a porta 1883 na
+internet. Os nós leem `MQTT_USERNAME`/`MQTT_PASSWORD` do ambiente.
+
 ## Execução normal
 
 Requer Docker com Compose e Python 3.11 ou superior para as ferramentas locais.
@@ -235,6 +277,7 @@ python -m unittest discover -s tests -v
 python -m ruff check .
 python -m pyright
 docker compose config --quiet
+docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
 ```
 
 Os testes cobrem caminho direto e W2, W4 dos dois backups antes de W5, leitura
@@ -253,15 +296,26 @@ crítica, crash/omissão de primário e backup e regras do validador.
 | `MQTT_OPERATION_TIMEOUT` | `5` | publicação MQTT |
 | `MIN_REQUESTS` / `MAX_REQUESTS` | `10` / `50` | carga de cada cliente |
 | `QUEUE_WAIT_TIMEOUT` | `180` | espera do Sync pela seção crítica |
+| `HEARTBEAT_INTERVAL_SECONDS` | `2` | intervalo do PING de liveness do Store |
+| `ANTI_ENTROPY_INTERVAL_SECONDS` | `10` | reparo periódico do primário (0 desliga) |
+| `MQTT_USERNAME` / `MQTT_PASSWORD` | vazio | autenticação MQTT (produção) |
+
+### Variáveis exclusivas do deploy hospedado (`.env`)
+
+| Variável | Uso |
+| --- | --- |
+| `CADDY_SITE_ADDRESS` | domínio/host público (ex.: `SEU.IP.nip.io`) ou `:80` |
+| `CADDY_BASICAUTH_USER` / `CADDY_BASICAUTH_HASH` | Basic Auth do ponto público |
 
 ## Limitações e decisões para confirmar com o professor
 
 - O primário é deliberadamente fixo. Se `store-1` cair, escritas falham até
   intervenção externa; backups continuam atendendo leituras locais.
-- Não há reparo periódico em segundo plano. Um backup que perdeu atualizações
-  recebe o estado mais recente na próxima W3, mas permanece defasado se nenhuma
-  nova escrita ocorrer.
+- O reparo por anti-entropia reconcilia backups defasados mesmo sem novas
+  escritas, mas depende do primário estar vivo (é unidirecional primário→backup).
 - Mosquitto é um ponto único de falha, herdado da arquitetura do TP02 e fora da
-  opção de falha escolhida.
+  opção de falha escolhida. Na versão hospedada ele passa a exigir autenticação e
+  não é exposto na internet; um broker gerenciado com cluster (HiveMQ/EMQX)
+  eliminaria o SPOF, se o professor quiser evoluir nessa direção.
 - O Store usa MQTT QoS 1 com idempotência persistente; a coordenação Sync mantém
   QoS 2. Entrega duplicada não implica aplicação duplicada.

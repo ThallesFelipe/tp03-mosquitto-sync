@@ -8,6 +8,8 @@ x-sync-common: &sync-common
   environment: &sync-environment
     MQTT_HOST: mosquitto
     MQTT_PORT: "1883"
+    MQTT_USERNAME: "${MQTT_USERNAME:-}"
+    MQTT_PASSWORD: "${MQTT_PASSWORD:-}"
     RESOURCE_FILE: /shared/resource.log
     STORE_EVENT_LOG: /shared/store-events-sync.jsonl
     STORE_REQUEST_TIMEOUT_SECONDS: "${STORE_REQUEST_TIMEOUT_SECONDS:-5}"
@@ -50,12 +52,16 @@ x-store-common: &store-common
   environment: &store-environment
     MQTT_HOST: mosquitto
     MQTT_PORT: "1883"
+    MQTT_USERNAME: "${MQTT_USERNAME:-}"
+    MQTT_PASSWORD: "${MQTT_PASSWORD:-}"
     STATE_FILE: /data/state.json
     EVENT_LOG_FILE: /data/events.jsonl
     AGGREGATE_LOG_FILE: /shared/store-events-store.jsonl
     READY_FILE: /tmp/store-ready
     REPLICATION_TIMEOUT_SECONDS: "${REPLICATION_TIMEOUT_SECONDS:-2}"
     MQTT_OPERATION_TIMEOUT: "${MQTT_OPERATION_TIMEOUT:-5}"
+    HEARTBEAT_INTERVAL_SECONDS: "${HEARTBEAT_INTERVAL_SECONDS:-2}"
+    ANTI_ENTROPY_INTERVAL_SECONDS: "${ANTI_ENTROPY_INTERVAL_SECONDS:-10}"
   depends_on:
     mosquitto:
       condition: service_healthy

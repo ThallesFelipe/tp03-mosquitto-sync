@@ -66,6 +66,8 @@ def bool_from_env(name: str, default: bool) -> bool:
 SYNC_ID = os.getenv("SYNC_ID", "sync-unknown")
 MQTT_HOST = os.getenv("MQTT_HOST", "mosquitto")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
+MQTT_USERNAME = os.getenv("MQTT_USERNAME", "")
+MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
 MQTT_CONNECT_TIMEOUT = positive_float_from_env("MQTT_CONNECT_TIMEOUT", 60.0)
 MQTT_OPERATION_TIMEOUT = positive_float_from_env("MQTT_OPERATION_TIMEOUT", 10.0)
 QUEUE_WAIT_TIMEOUT = positive_float_from_env("QUEUE_WAIT_TIMEOUT", 180.0)
@@ -87,6 +89,16 @@ if STORE_TARGET not in {"random", "round-robin", *STORE_IDS}:
     )
 TOPIC = os.getenv("MQTT_TOPIC", "R/topic")
 STORE_RESPONSE_TOPIC = f"store/response/{SYNC_ID}"
+HEARTBEAT_TOPIC = os.getenv("STORE_HEARTBEAT_TOPIC", "store/heartbeat")
+HEARTBEAT_CHECK_INTERVAL = positive_float_from_env(
+    "STORE_HEARTBEAT_CHECK_INTERVAL", 2.0
+)
+HEARTBEAT_SUSPECT_AFTER = positive_float_from_env(
+    "STORE_HEARTBEAT_SUSPECT_AFTER", 5.0
+)
+HEARTBEAT_DOWN_AFTER = positive_float_from_env(
+    "STORE_HEARTBEAT_DOWN_AFTER", 10.0
+)
 SEEN_MESSAGES_LIMIT = 10_000
 
 
@@ -154,6 +166,12 @@ store_pending: dict[str, PendingStoreResponse] = {}
 store_target_lock = threading.Lock()
 store_target_counter = 0
 store_event_lock = threading.Lock()
+# RLock: store_status_report() chama store_state() mantendo o mesmo lock.
+store_status_lock = threading.RLock()
+store_last_seen: dict[str, float] = {}
+store_status: dict[str, str] = {store_id: "UNKNOWN" for store_id in STORE_IDS}
+heartbeat_monitor_stop = threading.Event()
+_heartbeat_thread: threading.Thread | None = None
 
 
 def now_iso() -> str:
@@ -305,6 +323,51 @@ def queue_ids() -> list[str]:
         return [f"{item['sync_id']}/{item['request_id']}" for item in request_queue]
 
 
+def record_heartbeat(store_id: str) -> None:
+    if store_id not in STORE_IDS:
+        return
+    with store_status_lock:
+        store_last_seen[store_id] = time.monotonic()
+        if store_status.get(store_id) != "UP":
+            log(f"Store {store_id} está UP (heartbeat recebido)")
+        store_status[store_id] = "UP"
+
+
+def store_state(store_id: str) -> str:
+    with store_status_lock:
+        return store_status.get(store_id, "UNKNOWN")
+
+
+def store_status_report() -> dict[str, str]:
+    with store_status_lock:
+        return {store_id: store_state(store_id) for store_id in STORE_IDS}
+
+
+def heartbeat_monitor() -> None:
+    """Reclassifica Stores como SUSPECT/DOWN quando o PING silencia."""
+    while not heartbeat_monitor_stop.wait(HEARTBEAT_CHECK_INTERVAL):
+        now = time.monotonic()
+        with store_status_lock:
+            for store_id in STORE_IDS:
+                seen = store_last_seen.get(store_id)
+                if seen is None:
+                    continue
+                elapsed = now - seen
+                previous = store_status.get(store_id, "UNKNOWN")
+                if elapsed >= HEARTBEAT_DOWN_AFTER:
+                    new_state = "DOWN"
+                elif elapsed >= HEARTBEAT_SUSPECT_AFTER:
+                    new_state = "SUSPECT"
+                else:
+                    new_state = "UP"
+                if new_state != previous:
+                    store_status[store_id] = new_state
+                    log(
+                        f"Store {store_id} {previous} -> {new_state} "
+                        f"(sem heartbeat há {elapsed:.1f}s)"
+                    )
+
+
 def publish_message(message: SyncMessage) -> None:
     if not mqtt_ready.wait(timeout=MQTT_OPERATION_TIMEOUT):
         raise RuntimeError("cliente MQTT indisponível")
@@ -350,7 +413,7 @@ def on_connect(
         return
 
     result, _message_id = client.subscribe(
-        [(TOPIC, 2), (STORE_RESPONSE_TOPIC, 1)]
+        [(TOPIC, 2), (STORE_RESPONSE_TOPIC, 1), (HEARTBEAT_TOPIC, 0)]
     )
     if result != MQTTErrorCode.MQTT_ERR_SUCCESS:
         mqtt_ready.clear()
@@ -360,7 +423,7 @@ def on_connect(
     mqtt_ready.set()
     log(
         f"Conectado ao Mosquitto em {MQTT_HOST}:{MQTT_PORT}; "
-        f"tópicos={TOPIC},{STORE_RESPONSE_TOPIC}"
+        f"tópicos={TOPIC},{STORE_RESPONSE_TOPIC},{HEARTBEAT_TOPIC}"
     )
 
 
@@ -380,6 +443,17 @@ def on_disconnect(
 
 
 def on_message(_client: Client, _userdata: object, mqtt_message: MQTTMessage) -> None:
+    if mqtt_message.topic == HEARTBEAT_TOPIC:
+        try:
+            payload = json.loads(mqtt_message.payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return
+        if isinstance(payload, dict):
+            store_id = payload.get("store_id")
+            if isinstance(store_id, str):
+                record_heartbeat(store_id)
+        return
+
     if mqtt_message.topic == STORE_RESPONSE_TOPIC:
         try:
             response = decode_store_response(mqtt_message.payload)
@@ -440,6 +514,8 @@ mqtt_client = Client(
     callback_api_version=CallbackAPIVersion.VERSION2,
     client_id=f"{SYNC_ID}-mqtt-client",
 )
+if MQTT_USERNAME:
+    mqtt_client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD or None)
 mqtt_client.on_connect = on_connect
 mqtt_client.on_disconnect = on_disconnect
 mqtt_client.on_message = on_message
@@ -470,9 +546,20 @@ def start_mqtt() -> None:
         mqtt_client.disconnect()
         raise RuntimeError("não foi possível conectar e assinar o tópico MQTT")
 
+    global _heartbeat_thread
+    if _heartbeat_thread is None or not _heartbeat_thread.is_alive():
+        heartbeat_monitor_stop.clear()
+        _heartbeat_thread = threading.Thread(
+            target=heartbeat_monitor,
+            name=f"{SYNC_ID}-heartbeat-monitor",
+            daemon=True,
+        )
+        _heartbeat_thread.start()
+
 
 def stop_mqtt() -> None:
     mqtt_ready.clear()
+    heartbeat_monitor_stop.set()
     mqtt_client.disconnect()
     mqtt_client.loop_stop()
 
@@ -503,6 +590,7 @@ def health() -> dict[str, object]:
         "sync_id": SYNC_ID,
         "queue": queue_ids(),
         "store_pending": pending_count,
+        "store_status": store_status_report(),
     }
 
 
@@ -510,12 +598,20 @@ def next_store_target() -> str:
     global store_target_counter
     if STORE_TARGET in STORE_IDS:
         return STORE_TARGET
+    with store_status_lock:
+        down = {s for s in STORE_IDS if store_status.get(s) == "DOWN"}
+    # Sem ninguém DOWN preserva a tupla original (comportamento e testes).
+    available = STORE_IDS if not down else tuple(
+        s for s in STORE_IDS if s not in down
+    )
+    if not available:
+        available = STORE_IDS
     if STORE_TARGET == "random":
-        return random.choice(STORE_IDS)
+        return random.choice(available)
     match = re.search(r"(\d+)$", SYNC_ID)
     offset = (int(match.group(1)) - 1) if match else 0
     with store_target_lock:
-        target = STORE_IDS[(offset + store_target_counter) % len(STORE_IDS)]
+        target = available[(offset + store_target_counter) % len(available)]
         store_target_counter += 1
     return target
 

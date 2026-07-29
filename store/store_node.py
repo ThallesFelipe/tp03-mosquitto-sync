@@ -30,6 +30,7 @@ CrashHandler = Callable[[], NoReturn]
 PRIMARY_ID = "store-1"
 BACKUP_IDS = ("store-2", "store-3")
 VALID_STORE_IDS = (PRIMARY_ID, *BACKUP_IDS)
+HEARTBEAT_TOPIC = os.getenv("STORE_HEARTBEAT_TOPIC", "store/heartbeat")
 
 
 def now_iso() -> str:
@@ -330,6 +331,13 @@ class FaultInjector:
         with self._lock:
             self._idle_active = True
 
+    def suppresses_send(self) -> bool:
+        """True quando o nó está vivo mas omitindo TODOS os envios (falha ociosa
+        de omit_send). Uma omissão presa a um estágio (ex.: before_w4) NÃO
+        suprime o heartbeat: o nó continua vivo, apenas aquela mensagem some."""
+        with self._lock:
+            return self._idle_active and self.mode == "omit_send"
+
     def should_trigger(
         self,
         stage: str,
@@ -383,6 +391,8 @@ class StoreNode:
         replication_timeout: float = 3.0,
         fault: FaultInjector | None = None,
         crash_handler: CrashHandler | None = None,
+        heartbeat_interval: float = 2.0,
+        anti_entropy_interval: float = 0.0,
     ) -> None:
         if node_id not in VALID_STORE_IDS:
             raise ValueError(f"NODE_ID inválido: {node_id}")
@@ -398,6 +408,8 @@ class StoreNode:
         self.replication_timeout = replication_timeout
         self.fault = fault or FaultInjector()
         self.crash_handler = crash_handler or self._exit_process
+        self.heartbeat_interval = heartbeat_interval
+        self.anti_entropy_interval = anti_entropy_interval
         self._pending: dict[str, PendingWrite] = {}
         self._pending_condition = threading.Condition()
         self._write_lock = threading.Lock()
@@ -448,6 +460,82 @@ class StoreNode:
             source=self.node_id,
             target=self.node_id,
             fail_stage="idle",
+        )
+
+    def emit_heartbeat(self) -> None:
+        """Publica um PING de liveness. Em falha ociosa de omit_send o envio é
+        suprimido, e o nó aparece como DOWN para os Syncs — exatamente o efeito
+        desejado na demo de tolerância a falhas (Opção 2)."""
+        if self.fault.suppresses_send():
+            return
+        snapshot = self.state.snapshot()
+        message: Message = {
+            "store_id": self.node_id,
+            "role": self.role,
+            "operation": "heartbeat",
+            "request_id": "heartbeat",
+            "key": "R",
+            "value": None,
+            "version": snapshot.get("version", 0),
+            "origin_sync_id": self.node_id,
+            "target_store_id": self.node_id,
+            "timestamp": now_iso(),
+        }
+        try:
+            self.publisher(HEARTBEAT_TOPIC, message)
+        except (OSError, RuntimeError, TimeoutError) as exc:
+            self.logger.emit(
+                "heartbeat",
+                request_id="heartbeat",
+                status="failed",
+                source=self.node_id,
+                target=HEARTBEAT_TOPIC,
+                error=str(exc),
+            )
+
+    def run_anti_entropy(self) -> None:
+        """Reenvia o último estado aplicado aos backups (reparo idempotente).
+
+        Fecha a janela em que um backup que perdeu um W3 só se atualizaria no
+        próximo write. É unidirecional (primário -> backups), marcado com
+        `repair=True` e NÃO participa do protocolo W1-W5 (sem W4/W5)."""
+        if self.role != "PRIMARY" or self.fault.suppresses_send():
+            return
+        # Não reconcilie durante um write em andamento: reenviar o request_id
+        # pendente como reparo poderia interferir no W3/W4 real e gerar um
+        # timeout falso no primário.
+        with self._pending_condition:
+            if self._pending:
+                return
+        snapshot = self.state.snapshot()
+        version = snapshot.get("version", 0)
+        request_id = snapshot.get("last_request_id", "")
+        if not isinstance(version, int) or version <= 0 or not request_id:
+            return
+        for backup_id in BACKUP_IDS:
+            repair: Message = {
+                "request_id": str(request_id),
+                "operation": "replicate",
+                "key": "R",
+                "value": snapshot.get("value"),
+                "version": version,
+                "origin_sync_id": self.node_id,
+                "source_store_id": self.node_id,
+                "target_store_id": backup_id,
+                "repair": True,
+                "timestamp": now_iso(),
+            }
+            try:
+                self.publisher(replication_topic(backup_id), repair)
+            except (OSError, RuntimeError, TimeoutError):
+                continue
+        self.logger.emit(
+            "anti_entropy",
+            request_id=str(request_id),
+            version=version,
+            status="reconcile",
+            source=self.node_id,
+            target=",".join(BACKUP_IDS),
         )
 
     def handle_raw(
@@ -728,6 +816,7 @@ class StoreNode:
     def _handle_replication(self, message: Message) -> None:
         request_id = required_string(message, "request_id")
         origin = required_string(message, "origin_sync_id")
+        is_repair = bool(message.get("repair"))
         version = optional_int(message, "version")
         if version is None or version == 0:
             self.logger.emit(
@@ -750,6 +839,10 @@ class StoreNode:
             target=self.node_id,
         )
         if result.status not in {"applied", "duplicate"}:
+            return
+        if is_repair:
+            # Reparo de anti-entropia: reconcilia o backup sem participar do
+            # protocolo (não envia W4 para não gerar ACKs espúrios ao primário).
             return
         ack: Message = {
             "request_id": request_id,
@@ -911,6 +1004,8 @@ class MqttRuntime:
         publish_timeout: float,
         node_factory: Callable[[Publisher], StoreNode],
         ready_file: Path,
+        username: str = "",
+        password: str = "",
     ) -> None:
         self.node_id = node_id
         self.role = role
@@ -928,6 +1023,8 @@ class MqttRuntime:
             callback_api_version=CallbackAPIVersion.VERSION2,
             client_id=f"{node_id}-mqtt-client",
         )
+        if username:
+            self.client.username_pw_set(username, password or None)
         self.node = node_factory(self.publish)
         self.client.on_connect = self.on_connect
         self.client.on_disconnect = self.on_disconnect
@@ -1025,9 +1122,37 @@ class MqttRuntime:
             timer.daemon = True
             timer.start()
 
+        background_stop = threading.Event()
+
+        def heartbeat_loop() -> None:
+            while not background_stop.wait(self.node.heartbeat_interval):
+                if self.ready.is_set():
+                    self.node.emit_heartbeat()
+
+        threading.Thread(
+            target=heartbeat_loop,
+            name=f"{self.node_id}-heartbeat",
+            daemon=True,
+        ).start()
+
+        # Anti-entropia: só o primário reconcilia os backups periodicamente.
+        if self.role == "PRIMARY" and self.node.anti_entropy_interval > 0:
+
+            def anti_entropy_loop() -> None:
+                while not background_stop.wait(self.node.anti_entropy_interval):
+                    if self.ready.is_set():
+                        self.node.run_anti_entropy()
+
+            threading.Thread(
+                target=anti_entropy_loop,
+                name=f"{self.node_id}-anti-entropy",
+                daemon=True,
+            ).start()
+
         try:
             self.client.loop_forever(retry_first_connection=True)
         finally:
+            background_stop.set()
             self.ready.clear()
             self.ready_file.unlink(missing_ok=True)
             self.executor.shutdown(wait=False, cancel_futures=True)
@@ -1047,6 +1172,12 @@ def main() -> int:
         os.getenv("REPLICATION_TIMEOUT_SECONDS", "3"),
         "REPLICATION_TIMEOUT_SECONDS",
     )
+    heartbeat_interval = positive_float(
+        os.getenv("HEARTBEAT_INTERVAL_SECONDS", "2"),
+        "HEARTBEAT_INTERVAL_SECONDS",
+    )
+    # 0 desativa a anti-entropia; padrão ativo apenas faz efeito no primário.
+    anti_entropy_interval = float(os.getenv("ANTI_ENTROPY_INTERVAL_SECONDS", "10"))
     fault_mode_raw = os.getenv("FAIL_MODE", "none")
     if fault_mode_raw not in {"none", "crash", "omit_receive", "omit_send"}:
         raise ValueError(f"FAIL_MODE inválido: {fault_mode_raw}")
@@ -1072,6 +1203,8 @@ def main() -> int:
             logger=logger,
             replication_timeout=replication_timeout,
             fault=fault,
+            heartbeat_interval=heartbeat_interval,
+            anti_entropy_interval=anti_entropy_interval,
         )
 
     runtime = MqttRuntime(
@@ -1089,6 +1222,8 @@ def main() -> int:
         ),
         node_factory=node_factory,
         ready_file=Path(os.getenv("READY_FILE", "/tmp/store-ready")),
+        username=os.getenv("MQTT_USERNAME", ""),
+        password=os.getenv("MQTT_PASSWORD", ""),
     )
     runtime.run()
     return 0
