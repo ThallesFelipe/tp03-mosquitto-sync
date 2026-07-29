@@ -43,8 +43,11 @@ Preencha:
 - `CADDY_SITE_ADDRESS` → `SEU.IP.PUBLICO.nip.io` (ex.: `203.0.113.10.nip.io`).
   O `nip.io` resolve para o IP sem precisar comprar domínio e o Caddy emite
   certificado HTTPS válido. Só tem IP e não quer HTTPS? Use `:80`.
-- `CADDY_BASICAUTH_USER` / `CADDY_BASICAUTH_HASH` → usuário e o hash gerado
-  (cole como saiu, **sem** dobrar os `$` — o `env_file` do Caddy entrega cru).
+- `CADDY_BASICAUTH_USER` / `CADDY_BASICAUTH_HASH` → usuário e o hash gerado.
+  **Dobre cada `$` do hash para `$$`** — o Compose (>= v2.24) interpola o
+  `env_file` e trataria `$2a`, `$14`, `$U`... como variáveis (WARN
+  "variable is not set" + hash corrompido). Ex.: hash `$2a$14$U/Xa...` vira
+  `$$2a$$14$$U/Xa...`.
 - `MQTT_USERNAME` / `MQTT_PASSWORD` → credenciais do broker (evite `$`).
 
 ## Passo 4 — Gerar o arquivo de senha do broker
@@ -52,11 +55,14 @@ Preencha:
 source .env
 docker run --rm -v "$PWD/mosquitto:/work" eclipse-mosquitto:2 \
   sh -c "mosquitto_passwd -b -c /work/passwd '$MQTT_USERNAME' '$MQTT_PASSWORD'"
-chmod 0644 mosquitto/passwd
+sudo chmod 0644 mosquitto/passwd
 ```
+> `sudo`: o `mosquitto_passwd` roda como root dentro do container, então o
+> arquivo nasce dono `root` e um `chmod` sem sudo falha com
+> `Operation not permitted`.
 > `0644` (não `0700`): o conteúdo é só um hash bcrypt e o usuário `mosquitto`
 > (uid 1883) dentro do container precisa conseguir ler o arquivo. Com `0700`
-> (dono = seu usuário do host) o broker não sobe.
+> (dono = root) o broker não sobe.
 
 ## Passo 5 — Subir tudo
 ```bash
@@ -104,4 +110,11 @@ anti-entropia reconcilia o backup quando ele volta.
   ```bash
   docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail=80
   ```
-- **Mosquitto não sobe** → confira `mosquitto/passwd` existe e está `0644`.
+- **Mosquitto `unhealthy` / `dependency failed to start`** → o broker sobe mas
+  o healthcheck falha. Causas: (a) `mosquitto/passwd` ausente ou não legível —
+  confira que existe e está `0644`; (b) credenciais do healthcheck divergentes —
+  `MQTT_USERNAME`/`MQTT_PASSWORD` no `.env` têm de bater com o que gerou o
+  `passwd`. Logs só do broker:
+  ```bash
+  docker compose -f docker-compose.yml -f docker-compose.prod.yml logs mosquitto
+  ```

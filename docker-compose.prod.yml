@@ -15,6 +15,31 @@ services:
     volumes:
       - ./mosquitto/mosquitto.prod.conf:/mosquitto/config/mosquitto.conf:ro
       - ./mosquitto/passwd:/mosquitto/config/passwd:ro
+    # O healthcheck base publica de forma ANÔNIMA; com allow_anonymous false
+    # isso é rejeitado e o container fica eternamente unhealthy (derrubando os
+    # dependentes). Reescreve o teste passando as credenciais do broker.
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mosquitto_pub",
+          "-h",
+          "localhost",
+          "-p",
+          "1883",
+          "-u",
+          "${MQTT_USERNAME:-}",
+          "-P",
+          "${MQTT_PASSWORD:-}",
+          "-t",
+          "healthcheck",
+          "-m",
+          "ok",
+        ]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+      start_period: 5s
 
   dashboard:
     build: ./dashboard
