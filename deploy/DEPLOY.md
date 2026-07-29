@@ -73,9 +73,13 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
   enquanto o Caddy emite o certificado; se der erro de TLS, aguarde e recarregue.
 - Disparar um pedido de exclusão mútua pelo proxy:
   ```bash
-  curl -u professor:SENHA -X POST https://SEU.IP.PUBLICO.nip.io/api/request \
+  curl -u professor:SENHA -X POST https://SEU.IP.PUBLICO.nip.io/sync/request \
     -H 'content-type: application/json' \
     -d '{"client_id":"externo","request_id":"req-1","timestamp":1}'
+  ```
+- Ver o estado bruto da arquitetura (JSON do dashboard):
+  ```bash
+  curl -u professor:SENHA https://SEU.IP.PUBLICO.nip.io/api/snapshot
   ```
 
 ## Validar exclusão mútua e protocolo (linha de comando)

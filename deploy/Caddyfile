@@ -11,12 +11,14 @@
 		{$CADDY_BASICAUTH_USER} {$CADDY_BASICAUTH_HASH}
 	}
 
-	# Endpoint para enviar pedidos ao Cluster Sync (ex.: POST /api/request).
-	handle_path /api/* {
+	# Endpoint para falar com o Cluster Sync (ex.: POST /sync/request,
+	# GET /sync/health, GET /sync/store/read/store-1). O prefixo /sync é
+	# removido antes de repassar ao nó.
+	handle_path /sync/* {
 		reverse_proxy sync1:8000
 	}
 
-	# Dashboard ao vivo (SSE) — face pública da arquitetura.
+	# Dashboard ao vivo (SSE) na raiz, incluindo /api/snapshot e /events.
 	handle {
 		reverse_proxy dashboard:8080
 	}
